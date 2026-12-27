@@ -46,7 +46,7 @@ app.use(express.static(path.join(process.cwd(), "public")));
 async function verifyOwner(req: OwnerRequest, res: Response, next: NextFunction) {
   try {
     const auth = req.header("authorization") || "";
-    const match = /^Bearer\\s+(.+)$/i.exec(auth.trim());
+    const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
     const token = match?.[1]?.trim() || "";
     if (!token || token.length > 8192) return res.status(401).json({ error: "Sign in required." });
     const { data, error } = await authClient.auth.getUser(token);
