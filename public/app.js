@@ -24,5 +24,19 @@
   $('inventoryForm').onsubmit=async e=>{e.preventDefault();try{const f=variants().find(({variant:v})=>v.id===$('inventoryVariant').value);if(!f?.variant.inventoryItem?.id)throw new Error('Select a tracked inventory variant.');if($('currentQuantity').value==='')throw new Error('Current quantity is unavailable.');await queue('/api/approvals/inventory',{inventoryItemId:f.variant.inventoryItem.id,locationId:$('inventoryLocation').value,compareQuantity:Number($('currentQuantity').value),quantity:Number($('newQuantity').value)})}catch(e){say(e.message,true)}};
   $('productForm').onsubmit=async e=>{e.preventDefault();try{const changes={};for(const[key,id]of[['title','productTitle'],['vendor','productVendor'],['productType','productType'],['descriptionHtml','productDescription']]){const v=$(id).value.trim();if(v)changes[key]=v}if(!Object.keys(changes).length)throw new Error('Enter at least one product field.');await queue('/api/approvals/product',{productId:$('productSelect').value,changes});e.target.reset()}catch(e){say(e.message,true)}};
   $('variantForm').onsubmit=async e=>{e.preventDefault();try{const f=variants().find(({variant:v})=>v.id===$('variantSelect').value);if(!f)throw new Error('Select a variant.');const changes={};const price=$('variantPrice').value.trim(),compare=$('variantCompare').value.trim(),sku=$('variantSku').value.trim(),barcode=$('variantBarcode').value.trim();if(price)changes.price=price;if(compare)changes.compareAtPrice=compare==='0'?null:compare;if(sku)changes.sku=sku;if(barcode)changes.barcode=barcode;if(!Object.keys(changes).length)throw new Error('Enter at least one variant field.');await queue('/api/approvals/variant',{productId:f.product.id,variantId:f.variant.id,changes});e.target.reset()}catch(e){say(e.message,true)}};
-  async function init(){const{data:{session}}=await supabase.auth.getSession();if(!session)return;login.classList.add('hidden');workspace.classList.remove('hidden');$('signOut').classList.remove('hidden');try{await Promise.all([loadStore(),loadApprovals()])}catch(e){say(e.message,true)}}await init();
+  function lockWorkspace(message=''){workspace.classList.add('hidden');login.classList.remove('hidden');$('signOut').classList.add('hidden');if(message)$('loginError').textContent=message;}
+  async function init(){
+    const{data:{session}}=await supabase.auth.getSession();
+    if(!session){lockWorkspace();return;}
+    try{
+      await api('/api/approvals'); // Owner-only preflight: do not reveal the workspace to a non-owner account.
+      login.classList.add('hidden');workspace.classList.remove('hidden');$('signOut').classList.remove('hidden');
+      await Promise.all([loadStore(),loadApprovals()]);
+    }catch(e){
+      await supabase.auth.signOut().catch(()=>{});
+      lockWorkspace(e.message||'This account is not authorized for the owner workspace.');
+    }
+  }
+  supabase.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT')lockWorkspace();});
+  await init();
 })();
