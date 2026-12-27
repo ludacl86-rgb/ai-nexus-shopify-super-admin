@@ -33,13 +33,22 @@ const decisionSchema = z.object({ decision: z.enum(["approved", "rejected"]) });
 app.use(helmet({ contentSecurityPolicy: { directives: { ...helmet.contentSecurityPolicy.getDefaultDirectives(), "script-src": ["'self'", "https://cdn.jsdelivr.net"], "connect-src": ["'self'", "https://*.supabase.co"], "style-src": ["'self'", "'unsafe-inline'"] } } }));
 app.use(express.json({ limit: "100kb" }));
 app.use("/api/", rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false }));
+const PUBLIC_API_ROUTES = new Set(["GET /api/config", "GET /api/health"]);
+app.use("/api", (req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  const routeKey = `${req.method} ${req.originalUrl.split("?")[0]}`;
+  if (PUBLIC_API_ROUTES.has(routeKey)) return next();
+  return verifyOwner(req as OwnerRequest, res, next);
+});
+
 app.use(express.static(path.join(process.cwd(), "public")));
 
 async function verifyOwner(req: OwnerRequest, res: Response, next: NextFunction) {
   try {
     const auth = req.header("authorization") || "";
-    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    if (!token) return res.status(401).json({ error: "Sign in required." });
+    const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+    const token = match?.[1]?.trim() || "";
+    if (!token || token.length > 8192) return res.status(401).json({ error: "Sign in required." });
     const { data, error } = await authClient.auth.getUser(token);
     if (error || !data.user) return res.status(401).json({ error: "Invalid session." });
     if (data.user.id !== process.env.OWNER_USER_ID) return res.status(403).json({ error: "Owner authorization required." });
@@ -81,7 +90,7 @@ async function audit(owner: string, action: string, details: Record<string, unkn
 app.get("/api/config", (_req, res) => res.json({ supabaseUrl: process.env.SUPABASE_URL, supabaseAnonKey: process.env.SUPABASE_ANON_KEY }));
 app.get("/api/health", (_req, res) => res.json({ ok: true, shopDomainConfigured: Boolean(process.env.SHOPIFY_STORE_DOMAIN), apiVersion }));
 
-app.get("/api/shop-data", verifyOwner, async (_req: OwnerRequest, res) => {
+app.get("/api/shop-data", async (_req: OwnerRequest, res) => {
   try {
     const data = await shopify(`query InventoryWorkspace {
       shop { name }
@@ -105,24 +114,24 @@ async function createApproval(owner: string, actionType: string, title: string, 
   return res.status(201).json({ approval: data });
 }
 
-app.post("/api/approvals/inventory", verifyOwner, async (req: OwnerRequest, res) => {
+app.post("/api/approvals/inventory", async (req: OwnerRequest, res) => {
   const parsed = inventorySchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid inventory update." });
   const p = parsed.data;
   return createApproval(ownerId(req), "INVENTORY_SET", `Set available inventory to ${p.quantity} (was ${p.compareQuantity})`, p, res);
 });
-app.post("/api/approvals/product", verifyOwner, async (req: OwnerRequest, res) => {
+app.post("/api/approvals/product", async (req: OwnerRequest, res) => {
   const parsed = productSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid product update." });
   return createApproval(ownerId(req), "PRODUCT_UPDATE", `Update product details: ${parsed.data.productId}`, parsed.data, res);
 });
-app.post("/api/approvals/variant", verifyOwner, async (req: OwnerRequest, res) => {
+app.post("/api/approvals/variant", async (req: OwnerRequest, res) => {
   const parsed = variantSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid variant update." });
   return createApproval(ownerId(req), "VARIANT_UPDATE", `Update variant details: ${parsed.data.variantId}`, parsed.data, res);
 });
 
-app.get("/api/approvals", verifyOwner, async (req: OwnerRequest, res) => {
+app.get("/api/approvals", async (req: OwnerRequest, res) => {
   const { data, error } = await db.from("approval_requests").select("id,title,action_type,payload,status,execution_result,error_message,created_at,decided_at").eq("owner_id", ownerId(req)).order("created_at", { ascending: false }).limit(100);
   if (error) return res.status(500).json({ error: "Could not load approval queue." });
   res.json({ approvals: data ?? [] });
@@ -158,7 +167,7 @@ async function executeApproval(actionType: string, payload: any) {
   throw new Error("Unsupported approval action.");
 }
 
-app.post("/api/approvals/:id/decide", verifyOwner, async (req: OwnerRequest, res) => {
+app.post("/api/approvals/:id/decide", async (req: OwnerRequest, res) => {
   const parsed = decisionSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Decision must be approved or rejected." });
   const owner = ownerId(req);
